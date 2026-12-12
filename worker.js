@@ -1,5 +1,6 @@
-// Cloudflare Worker to serve josh-wolfe.com from Civo Object Store
-const CIVO_BASE = 'https://objectstore.nyc1.civo.com/j-cubed/josh-wolfe-com';
+// Cloudflare Worker for josh-wolfe.com. Static files come from the Workers static
+// assets binding (dist/, uploaded by `wrangler deploy`); this script only adds
+// redirects, the subscribe API, and per-route meta injection on top.
 const DEPLOY_VERSION = '20260721-agent-infrastructure';
 const SITE_URL = 'https://www.josh-wolfe.com';
 const BIZBUZZ_SUBSCRIBE_URL = 'https://bizbuzz.app/api/subscribe/cmlmdspty0004yd01xbkspf1d';
@@ -256,9 +257,11 @@ function injectRouteMeta(html, pathname) {
   return stripped.replace('</head>', `    ${managedHead(meta)}\n  </head>`);
 }
 
-addEventListener('fetch', event => {
-  event.respondWith(handleRequest(event.request));
-});
+function fetchAsset(env, path) {
+  // html_handling is "none" in wrangler.jsonc, so exact paths such as
+  // /index.html are served as-is instead of being redirected.
+  return env.ASSETS.fetch(new Request(`https://assets.local${path}`));
+}
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -360,7 +363,7 @@ async function handleSubscribe(request) {
   );
 }
 
-async function handleRequest(request) {
+async function handleRequest(request, env) {
   const url = new URL(request.url);
   const requestPath = url.pathname;
   let path = url.pathname;
@@ -388,20 +391,13 @@ async function handleRequest(request) {
       : '/index.html';
   }
 
-  const civoUrl = `${CIVO_BASE}${path}?v=${DEPLOY_VERSION}`;
-
   try {
-    const response = await fetch(civoUrl, {
-      cf: {
-        cacheTtl: path.includes('/assets/') ? 31536000 : 300,
-        cacheEverything: true,
-      },
-    });
+    const response = await fetchAsset(env, path);
 
     if (!response.ok) {
       // If asset not found, serve index.html for SPA routing
       if (response.status === 404 && path !== '/index.html') {
-        const indexResponse = await fetch(`${CIVO_BASE}/index.html?v=${DEPLOY_VERSION}`);
+        const indexResponse = await fetchAsset(env, '/index.html');
         const html = injectRouteMeta(await indexResponse.text(), requestPath);
         return new Response(html, {
           status: 200,
@@ -452,3 +448,9 @@ async function handleRequest(request) {
     return new Response('Error fetching content', { status: 500 });
   }
 }
+
+export default {
+  fetch(request, env) {
+    return handleRequest(request, env);
+  },
+};

@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Test and build
+        run: |
+          npm run test:worker
+          npm run test:unit
+          npm run build
+      - name: Validate Worker + static assets bundle (no deploy)
+        run: npx wrangler deploy --dry-run --outdir .wrangler-dry-run
