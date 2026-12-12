@@ -7,25 +7,32 @@ const vm = require('node:vm')
 const workerPath = path.resolve(__dirname, '..', 'worker.js')
 const source = fs.readFileSync(workerPath, 'utf8')
 
-function loadWorker(fetchImpl) {
+function loadWorker(assetFetchImpl) {
   const context = {
-    addEventListener() {},
     console,
     Date,
-    fetch: fetchImpl,
+    fetch: async () => {
+      throw new Error('unexpected outbound fetch in test')
+    },
     Map,
     Request,
     Response,
     URL,
   }
 
+  // worker.js is an ES module; expose the default export as a global so vm can run it.
+  const script = source.replace(/^export default /m, 'globalThis.__workerDefault = ')
   vm.runInNewContext(
-    `${source}\n;globalThis.__workerTest = { DEPLOY_VERSION, injectRouteMeta, routeMeta, handleRequest };`,
+    `${script}\n;globalThis.__workerTest = { DEPLOY_VERSION, injectRouteMeta, routeMeta };`,
     context,
     { filename: workerPath },
   )
 
-  return context.__workerTest
+  const env = { ASSETS: { fetch: request => assetFetchImpl(request.url) } }
+  return {
+    ...context.__workerTest,
+    handleRequest: request => context.__workerDefault.fetch(request, env),
+  }
 }
 
 const baseHtml = `<!doctype html><html><head>
@@ -61,7 +68,7 @@ test('serves prebuilt blog route HTML without stripping its hero preload', async
   const response = await worker.handleRequest(new Request('https://www.josh-wolfe.com/blog/new-post'))
   const html = await response.text()
 
-  assert.match(requestedUrl, /\/blog\/new-post\/index\.html\?v=/)
+  assert.equal(new URL(requestedUrl).pathname, '/blog/new-post/index.html')
   assert.match(html, /rel="preload" as="image" href="\/blog\/new-post\/hero\.webp" fetchpriority="high"/)
 })
 
@@ -182,7 +189,7 @@ test('permanently redirects a transient BizBuzz retry slug to the canonical publ
 
 test('wrangler config pins both production routes to this Worker', () => {
   const config = JSON.parse(
-    fs.readFileSync(path.resolve(__dirname, '..', 'wrangler.jsonc'), 'utf8'),
+    fs.readFileSync(path.resolve(__dirname, '..', 'wrangler.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, ''),
   )
 
   assert.equal(config.name, 'josh-wolfe-com')
@@ -196,4 +203,35 @@ test('wrangler config pins both production routes to this Worker', () => {
   )
   // www has no standalone DNS record; the Worker custom domain provides it
   assert.equal(config.routes[1].custom_domain, true)
+})
+
+test('wrangler config serves dist/ through the ASSETS binding with the Worker first', () => {
+  const config = JSON.parse(
+    fs.readFileSync(path.resolve(__dirname, '..', 'wrangler.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, ''),
+  )
+
+  assert.deepEqual(config.assets, {
+    directory: './dist',
+    binding: 'ASSETS',
+    run_worker_first: true,
+    html_handling: 'none',
+    not_found_handling: 'none',
+  })
+  assert.doesNotMatch(source, /civo/i)
+})
+
+test('falls back to the SPA shell with route meta when an asset is missing', async () => {
+  const requested = []
+  const worker = loadWorker(async url => {
+    requested.push(new URL(url).pathname)
+    if (new URL(url).pathname === '/index.html') return new Response(baseHtml)
+    return new Response('Not Found', { status: 404 })
+  })
+
+  const response = await worker.handleRequest(new Request('https://www.josh-wolfe.com/blog'))
+  const html = await response.text()
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(requested, ['/index.html'])
+  assert.match(html, /<title>Field Notes on AI Software Development \| Josh Wolfe<\/title>/)
 })

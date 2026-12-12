@@ -5,6 +5,16 @@
   "account_id": "d26416049d31166eb145d47d7b4f2a86",
   "compatibility_date": "2026-07-14",
   "compatibility_flags": ["nodejs_compat"],
+  // Site files ship with the Worker (replaces the Civo j-cubed bucket). The
+  // Worker runs first so it can apply redirects, /api/subscribe, and meta
+  // injection; it reads files through env.ASSETS.
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
   "workers_dev": false,
   "preview_urls": false,
   "routes": [
